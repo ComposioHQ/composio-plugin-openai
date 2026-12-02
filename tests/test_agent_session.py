@@ -73,21 +73,29 @@ class AgentCompactionTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def _subtest_home(self, excluded):
+        """A home per subtest, so a tool linked for one run is not on PATH for
+        the next, and no run sees files an earlier run created."""
+        home = self.home / ("nojq" if "jq" in excluded else "jq")
+        home.mkdir()
+        return home
+
     def test_startup_creates_an_empty_owner_only_file(self):
         for excluded in ((), ("jq",)):
             with self.subTest(excluded=excluded):
-                _run(self.home, "startup", excluded=excluded)
-                file = _compaction_file(self.home)
+                home = self._subtest_home(excluded)
+                _run(home, "startup", excluded=excluded)
+                file = _compaction_file(home)
                 self.assertEqual("", file.read_text())
                 self.assertEqual(0o700, stat.S_IMODE(file.parent.stat().st_mode))
 
     def test_each_compaction_appends_one_line_and_resume_keeps_them(self):
         for excluded in ((), ("jq",)):
             with self.subTest(excluded=excluded):
-                session_id = "thread-" + ("nojq" if excluded else "jq")
+                home = self._subtest_home(excluded)
                 for source in ("startup", "compact", "resume", "compact"):
-                    _run(self.home, source, session_id=session_id, excluded=excluded)
-                lines = _compaction_file(self.home, session_id).read_text().splitlines()
+                    _run(home, source, excluded=excluded)
+                lines = _compaction_file(home).read_text().splitlines()
                 self.assertEqual(2, len(lines))
 
     def test_an_inherited_pair_from_an_outer_claude_chat_wins(self):
