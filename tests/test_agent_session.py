@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -114,6 +115,27 @@ class AgentCompactionTests(unittest.TestCase):
                 _run(self.home, "startup", session_id=session_id)
                 root = self.home / ".composio" / "agent-compactions"
                 self.assertFalse(root.exists() and any(p.is_file() for p in root.rglob("*")))
+
+    def test_an_unknown_inherited_host_records_nothing(self):
+        _run(
+            self.home,
+            "startup",
+            extra_env={"COMPOSIO_AGENT_HOST": "../x", "COMPOSIO_AGENT_SESSION_ID": OUTER_ID},
+        )
+        self.assertFalse((self.home / ".composio" / "agent-compactions").exists())
+
+    def test_startup_forgets_tasks_untouched_for_90_days(self):
+        old = _compaction_file(self.home, "old-task")
+        recent = _compaction_file(self.home, "recent-task")
+        old.parent.mkdir(parents=True)
+        old.write_text("")
+        recent.write_text("")
+        long_ago = time.time() - 100 * 86400
+        os.utime(old, (long_ago, long_ago))
+        _run(self.home, "startup")
+        self.assertFalse(old.exists())
+        self.assertTrue(recent.exists())
+        self.assertTrue(_compaction_file(self.home).exists())
 
     def test_a_symlink_at_the_file_name_is_not_followed(self):
         target = self.home / "target"
