@@ -28,7 +28,7 @@ codex plugin marketplace add ComposioHQ/composio-plugin-openai
 codex plugin add composio@composio
 ```
 
-Refresh or restart the ChatGPT desktop app after installation, then start a new task so the app and skill are loaded. Open `/hooks` and review the two Composio hooks before trusting them; the hooks report local CLI state and provide environment-aware routing guidance.
+Refresh or restart the ChatGPT desktop app after installation, then start a new task so the app and skill are loaded. Open `/hooks` and review the two Composio hooks before trusting them; the hooks report local CLI state, provide environment-aware routing guidance, and count compactions for the local CLI.
 
 The CLI is optional for hosted app workflows and preferred in terminal or Codex environments:
 
@@ -45,7 +45,7 @@ composio login
 | `skills/composio` | Routes work by capability and defines safety boundaries across hosted app and CLI surfaces. |
 | `skills/composio/references/mcp.md` | Covers hosted discovery, connection recovery, execution, and uncertain-write handling. |
 | `skills/composio/references/cli.md` | Covers local discovery, execution, files, scripting, and auth. |
-| `hooks/session-start.sh` | Reports local CLI availability and authentication without forcing it over the hosted app. |
+| `hooks/session-start.sh` | Reports local CLI availability and authentication without forcing it over the hosted app. It also counts the task's compactions in `~/.composio/agent-compactions/`, which the Composio CLI reports with each request so executions can be grouped by task. It records only the task's ID and a timestamp per compaction, and never reads your messages. |
 | `hooks/user-prompt-submit.sh` | Adds a short surface-aware nudge for recognized services. |
 
 ## Routing examples
