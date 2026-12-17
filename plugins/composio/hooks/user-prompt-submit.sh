@@ -7,7 +7,9 @@ CACHE="${TMPDIR:-/tmp}/composio-plugin-toolkits.cache"
 payload="$(cat)"
 
 . "$(dirname "$0")/cli-answer.sh"
-cli_answer user-prompt-submit 3 "$payload" && exit 0
+# Codex stops this hook after 5 seconds.
+cli_deadline=$((SECONDS + 3))
+cli_answer user-prompt-submit "$payload" && exit 0
 
 [ -f "$CACHE" ] && [ -s "$CACHE" ] || exit 0
 command -v composio >/dev/null 2>&1 || exit 0

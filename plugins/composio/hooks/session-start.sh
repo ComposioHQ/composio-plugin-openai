@@ -35,10 +35,12 @@ if [ -n "${HOME:-}" ] && command -v codex >/dev/null 2>&1; then
   fi
 fi
 
-# Five seconds covers the CLI's toolkit cache refresh (up to 3 seconds) and leaves the rest of
-# this hook's 8-second limit for its own answer.
+# Codex stops this hook after 8 seconds. Every Composio CLI call below, the fallback's included,
+# ends within about 5 seconds of the start, which covers the CLI's toolkit cache refresh (up to 3
+# seconds) and leaves time for the hook's own answer.
 . "$(dirname "$0")/cli-answer.sh"
-cli_answer session-start 5 "$payload" && exit 0
+cli_deadline=$((SECONDS + 5))
+cli_answer session-start "$payload" && exit 0
 
 CACHE="${TMPDIR:-/tmp}/composio-plugin-toolkits.cache"
 
@@ -46,7 +48,7 @@ cache_pid=""
 if command -v composio >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   (
     tmp="$(mktemp "${CACHE}.XXXXXX" 2>/dev/null)" || exit 0
-    ( composio dev toolkits list --limit 50 2>/dev/null \
+    ( cli_run composio dev toolkits list --limit 50 2>/dev/null \
         | jq -r '.[] | .slug, .name' \
         | tr '[:upper:]' '[:lower:]' >"$tmp" 2>/dev/null ) &
     fpid=$!
@@ -63,7 +65,7 @@ if ! command -v composio >/dev/null 2>&1; then
   cli_status="The local Composio CLI is not installed. Ask before installing it from https://composio.dev/install, then run \`composio login\`. Until it is available, use hosted Composio app tools when callable."
 else
   cli_status="The local Composio CLI is available but is not signed in; run \`composio login\` before choosing it."
-  if whoami_output="$(composio whoami 2>&1)" \
+  if whoami_output="$(cli_run composio whoami 2>&1)" \
       && [ -n "$(printf '%s' "$whoami_output" | tr -d '[:space:]')" ] \
       && ! printf '%s' "$whoami_output" | grep -Eiq \
         '"authenticated"[[:space:]]*:[[:space:]]*false|not[[:space:]-]+logged[[:space:]-]+in'; then
@@ -75,7 +77,7 @@ else
   update_cache="${HOME:-}/.composio/update-check.json"
   if [ -f "$update_cache" ]; then
     latest="$(sed -n 's/.*"latestVersion"[[:space:]]*:[[:space:]]*"\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\)".*/\1/p' "$update_cache" 2>/dev/null | head -n 1)"
-    installed="$(composio version 2>/dev/null | tail -n 1 | tr -d '[:space:]')"
+    installed="$(cli_run composio version 2>/dev/null | tail -n 1 | tr -d '[:space:]')"
     if [ -n "$latest" ] && [ "$installed" != "$latest" ] \
         && printf '%s' "$installed" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
         && [ "$(printf '%s\n%s\n' "$installed" "$latest" \
