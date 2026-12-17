@@ -4,10 +4,13 @@ set -u
 
 CACHE="${TMPDIR:-/tmp}/composio-plugin-toolkits.cache"
 
+payload="$(cat)"
+
+. "$(dirname "$0")/cli-answer.sh"
+cli_answer user-prompt-submit 3 "$payload" && exit 0
+
 [ -f "$CACHE" ] && [ -s "$CACHE" ] || exit 0
 command -v composio >/dev/null 2>&1 || exit 0
-
-payload="$(cat)"
 
 if command -v jq >/dev/null 2>&1; then
   prompt="$(printf '%s' "$payload" | jq -r '.prompt // empty' 2>/dev/null)"

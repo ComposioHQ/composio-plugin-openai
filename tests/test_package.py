@@ -5,6 +5,7 @@ import shlex
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -187,7 +188,8 @@ class HookBehaviorTests(unittest.TestCase):
         bindir = pathlib.Path(tmpdir) / "bin"
         bindir.mkdir(exist_ok=True)
         script = bindir / "composio"
-        lines = ["#!/usr/bin/env bash"]
+        # Like a CLI that stands by while this plugin is enabled, `internal hook` prints nothing.
+        lines = ["#!/usr/bin/env bash", '[ "$1" = internal ] && exit 0']
         if version is not None:
             lines.extend(
                 [
@@ -337,6 +339,88 @@ class HookBehaviorTests(unittest.TestCase):
             )
             self.assertEqual(0, silent.returncode, silent.stderr)
             self.assertEqual("", silent.stdout)
+
+
+class CliAnswerTests(unittest.TestCase):
+    """Both hooks print the Composio CLI's answer when it gives one, and their own output when the
+    CLI prints nothing, fails, outlives the time limit, or is missing."""
+
+    PAYLOAD = {"session_id": "chat-1", "prompt": "open a github issue"}
+
+    # What `composio internal hook` does in each case.
+    CLI = {
+        "answers": 'printf \'{"transport":"%s","args":"%s","stdin":\' "$COMPOSIO_HOOK_TRANSPORT" "$*"; cat; echo "}"',
+        "prints-nothing": "exit 0",
+        "fails": 'echo \'{"from":"cli"}\'; exit 1',
+        "slow": 'sleep 30; echo \'{"from":"cli"}\'',
+    }
+
+    # The hooks' own fallback output, and how long each waits for the CLI.
+    FALLBACK = {
+        "session-start.sh": ("SessionStart", "Prefer the local Composio CLI", 5),
+        "user-prompt-submit.sh": ("UserPromptSubmit", "You mentioned a service", 3),
+    }
+
+    def run_hook(self, tmpdir, script, cli):
+        bindir = pathlib.Path(tmpdir) / "bin"
+        bindir.mkdir()
+        if cli is not None:
+            fake = bindir / "composio"
+            fake.write_text(
+                f'#!/usr/bin/env bash\nif [ "$1" = internal ]; then\n{self.CLI[cli]}\nfi\nexit 0\n',
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+        (pathlib.Path(tmpdir) / "composio-plugin-toolkits.cache").write_text(
+            "github\n", encoding="utf-8"
+        )
+        env = dict(os.environ, TMPDIR=tmpdir, HOME=tmpdir, PATH=f"{bindir}:/usr/bin:/bin")
+        started = time.monotonic()
+        result = subprocess.run(
+            ["bash", str(HOOKS / script)],
+            input=json.dumps(self.PAYLOAD),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout, time.monotonic() - started
+
+    def test_prints_the_cli_answer_unchanged(self):
+        for script in self.FALLBACK:
+            with self.subTest(script), tempfile.TemporaryDirectory() as tmpdir:
+                out, _ = self.run_hook(tmpdir, script, "answers")
+                event = script.removesuffix(".sh")
+                self.assertEqual(
+                    {
+                        "transport": "plugin",
+                        "args": f"internal hook {event} --host codex",
+                        "stdin": self.PAYLOAD,
+                    },
+                    json.loads(out),
+                )
+
+    def test_answers_itself_without_a_cli_answer(self):
+        for script, (event, text, limit) in self.FALLBACK.items():
+            # Without a CLI, the prompt hook has nothing to recommend and stays silent.
+            for cli in ["prints-nothing", "fails", "slow"] + (
+                [None] if script == "session-start.sh" else []
+            ):
+                with self.subTest(script=script, cli=cli), tempfile.TemporaryDirectory() as tmpdir:
+                    out, elapsed = self.run_hook(tmpdir, script, cli)
+                    output = json.loads(out)["hookSpecificOutput"]
+                    self.assertEqual(event, output["hookEventName"])
+                    self.assertIn(text, output["additionalContext"])
+                    if cli == "slow":
+                        # Codex stops the hook after 8 (SessionStart) or 5 (UserPromptSubmit) seconds.
+                        self.assertTrue(limit <= elapsed < limit + 2, elapsed)
+
+    def test_prompt_hook_stays_silent_without_a_cli(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out, _ = self.run_hook(tmpdir, "user-prompt-submit.sh", None)
+            self.assertEqual("", out)
 
 
 if __name__ == "__main__":

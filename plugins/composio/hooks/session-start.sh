@@ -1,26 +1,7 @@
 #!/usr/bin/env bash
 
 set -u
-cat >/dev/null 2>&1 || true
-
-CACHE="${TMPDIR:-/tmp}/composio-plugin-toolkits.cache"
-
-cache_pid=""
-if command -v composio >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-  (
-    tmp="$(mktemp "${CACHE}.XXXXXX" 2>/dev/null)" || exit 0
-    ( composio dev toolkits list --limit 50 2>/dev/null \
-        | jq -r '.[] | .slug, .name' \
-        | tr '[:upper:]' '[:lower:]' >"$tmp" 2>/dev/null ) &
-    fpid=$!
-    if wait "$fpid" 2>/dev/null && [ -s "$tmp" ]; then
-      mv -f "$tmp" "$CACHE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
-    else
-      rm -f "$tmp" 2>/dev/null
-    fi
-  ) &
-  cache_pid=$!
-fi
+payload="$(cat 2>/dev/null || true)"
 
 # Plugin self-update: converge a stale install to the latest published version.
 # SessionStart has an 8s timeout and its stdout is parsed as JSON, so this job
@@ -52,6 +33,30 @@ if [ -n "${HOME:-}" ] && command -v codex >/dev/null 2>&1; then
       printf '{"lastAttempt":%s,"lastResult":"%s"}\n' "$now" "$result" >"$SELF_UPDATE_STATE"
     ) >/dev/null 2>&1 </dev/null &
   fi
+fi
+
+# Five seconds covers the CLI's toolkit cache refresh (up to 3 seconds) and leaves the rest of
+# this hook's 8-second limit for its own answer.
+. "$(dirname "$0")/cli-answer.sh"
+cli_answer session-start 5 "$payload" && exit 0
+
+CACHE="${TMPDIR:-/tmp}/composio-plugin-toolkits.cache"
+
+cache_pid=""
+if command -v composio >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  (
+    tmp="$(mktemp "${CACHE}.XXXXXX" 2>/dev/null)" || exit 0
+    ( composio dev toolkits list --limit 50 2>/dev/null \
+        | jq -r '.[] | .slug, .name' \
+        | tr '[:upper:]' '[:lower:]' >"$tmp" 2>/dev/null ) &
+    fpid=$!
+    if wait "$fpid" 2>/dev/null && [ -s "$tmp" ]; then
+      mv -f "$tmp" "$CACHE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    else
+      rm -f "$tmp" 2>/dev/null
+    fi
+  ) &
+  cache_pid=$!
 fi
 
 if ! command -v composio >/dev/null 2>&1; then
