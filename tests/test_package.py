@@ -343,50 +343,84 @@ class HookBehaviorTests(unittest.TestCase):
 
 class CliAnswerTests(unittest.TestCase):
     """Both hooks print the Composio CLI's answer when it gives one, and their own output when the
-    CLI prints nothing, fails, outlives the time limit, or is missing."""
+    CLI prints nothing, fails, outlives the deadline, or is missing. Either way the hook finishes
+    inside the host's time limit and leaves no process behind."""
 
     PAYLOAD = {"session_id": "chat-1", "prompt": "open a github issue"}
 
-    # What `composio internal hook` does in each case.
+    # What the fake `composio` does. Only `internal hook` answers or fails, while a slow CLI is slow
+    # on every subcommand, the fallback's `whoami`, `version` and `dev toolkits list` included.
     CLI = {
-        "answers": 'printf \'{"transport":"%s","args":"%s","stdin":\' "$COMPOSIO_HOOK_TRANSPORT" "$*"; cat; echo "}"',
-        "prints-nothing": "exit 0",
-        "fails": 'echo \'{"from":"cli"}\'; exit 1',
+        "answers": 'if [ "$1" = internal ]; then printf \'{"transport":"%s","args":"%s","stdin":\' "$COMPOSIO_HOOK_TRANSPORT" "$*"; cat; echo "}"; fi',
+        "prints-nothing": "",
+        "fails": 'if [ "$1" = internal ]; then echo \'{"from":"cli"}\'; exit 1; fi',
         "slow": 'sleep 30; echo \'{"from":"cli"}\'',
     }
 
-    # The hooks' own fallback output, and how long each waits for the CLI.
+    # The hooks' own fallback output, how long each gives a slow CLI, and the host's time limit.
     FALLBACK = {
-        "session-start.sh": ("SessionStart", "Prefer the local Composio CLI", 5),
-        "user-prompt-submit.sh": ("UserPromptSubmit", "You mentioned a service", 3),
+        "session-start.sh": ("SessionStart", "Prefer the local Composio CLI", 5, 8),
+        "user-prompt-submit.sh": ("UserPromptSubmit", "You mentioned a service", 3, 5),
     }
+
+    @staticmethod
+    def live_processes_in_session(sid):
+        """Processes other than zombies in session `sid`, given a second to exit after a kill."""
+        deadline = time.monotonic() + 1
+        while True:
+            ps = subprocess.run(
+                ["ps", "-A", "-o", "pid=,stat="], capture_output=True, text=True, check=False
+            )
+            live = []
+            for line in ps.stdout.splitlines():
+                pid, state = line.split()
+                try:
+                    if not state.startswith("Z") and os.getsid(int(pid)) == sid:
+                        live.append(int(pid))
+                except OSError:
+                    pass
+            if not live or time.monotonic() > deadline:
+                return live
+            time.sleep(0.05)
 
     def run_hook(self, tmpdir, script, cli):
         bindir = pathlib.Path(tmpdir) / "bin"
         bindir.mkdir()
         if cli is not None:
             fake = bindir / "composio"
-            fake.write_text(
-                f'#!/usr/bin/env bash\nif [ "$1" = internal ]; then\n{self.CLI[cli]}\nfi\nexit 0\n',
-                encoding="utf-8",
-            )
+            fake.write_text(f"#!/usr/bin/env bash\n{self.CLI[cli]}\nexit 0\n", encoding="utf-8")
             fake.chmod(0o755)
         (pathlib.Path(tmpdir) / "composio-plugin-toolkits.cache").write_text(
             "github\n", encoding="utf-8"
         )
+        # A release cache makes SessionStart's fallback ask the CLI for its version too.
+        (pathlib.Path(tmpdir) / ".composio").mkdir()
+        (pathlib.Path(tmpdir) / ".composio" / "update-check.json").write_text(
+            '{"latestVersion":"99.0.0"}', encoding="utf-8"
+        )
         env = dict(os.environ, TMPDIR=tmpdir, HOME=tmpdir, PATH=f"{bindir}:/usr/bin:/bin")
         started = time.monotonic()
-        result = subprocess.run(
+        # A session of its own lets the test find every process the hook started.
+        proc = subprocess.Popen(
             ["bash", str(HOOKS / script)],
-            input=json.dumps(self.PAYLOAD),
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=20,
             env=env,
-            check=False,
+            start_new_session=True,
         )
-        self.assertEqual(0, result.returncode, result.stderr)
-        return result.stdout, time.monotonic() - started
+        try:
+            out, err = proc.communicate(json.dumps(self.PAYLOAD), timeout=20)
+            elapsed = time.monotonic() - started
+            left = self.live_processes_in_session(proc.pid)
+        finally:
+            proc.kill()
+            for pid in self.live_processes_in_session(proc.pid):
+                os.kill(pid, 9)
+        self.assertEqual(0, proc.returncode, err)
+        self.assertEqual([], left, "the hook left processes running")
+        return out, elapsed
 
     def test_prints_the_cli_answer_unchanged(self):
         for script in self.FALLBACK:
@@ -403,7 +437,7 @@ class CliAnswerTests(unittest.TestCase):
                 )
 
     def test_answers_itself_without_a_cli_answer(self):
-        for script, (event, text, limit) in self.FALLBACK.items():
+        for script, (event, text, wait, limit) in self.FALLBACK.items():
             # Without a CLI, the prompt hook has nothing to recommend and stays silent.
             for cli in ["prints-nothing", "fails", "slow"] + (
                 [None] if script == "session-start.sh" else []
@@ -413,9 +447,11 @@ class CliAnswerTests(unittest.TestCase):
                     output = json.loads(out)["hookSpecificOutput"]
                     self.assertEqual(event, output["hookEventName"])
                     self.assertIn(text, output["additionalContext"])
+                    # Codex drops the output of a hook that outlives its limit. A second of margin
+                    # covers a slow machine.
+                    self.assertLess(elapsed, limit - 1)
                     if cli == "slow":
-                        # Codex stops the hook after 8 (SessionStart) or 5 (UserPromptSubmit) seconds.
-                        self.assertTrue(limit <= elapsed < limit + 2, elapsed)
+                        self.assertGreaterEqual(elapsed, wait)
 
     def test_prompt_hook_stays_silent_without_a_cli(self):
         with tempfile.TemporaryDirectory() as tmpdir:
