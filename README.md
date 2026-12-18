@@ -47,6 +47,9 @@ composio login
 | `skills/composio/references/cli.md` | Covers local discovery, execution, files, scripting, and auth. |
 | `hooks/session-start.sh` | Reports local CLI availability and authentication without forcing it over the hosted app. |
 | `hooks/user-prompt-submit.sh` | Adds a short surface-aware nudge for recognized services. |
+| `hooks/cli-answer.sh` | Runs `composio internal hook` for both hooks and prints the CLI's answer. |
+
+Both hooks print the Composio CLI's answer, so the CLI's hooks serve through this plugin and Codex gets one note per event. When the CLI is missing, too old to answer, or takes too long, the hooks give their own note instead.
 
 ## Routing examples
 
